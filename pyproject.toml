@@ -1,0 +1,27 @@
+[project]
+name = "eaip"
+version = "1.0.0"
+description = "Enterprise AI Intelligence Platform for banking and financial services"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["frontend", "ml/data", "node_modules"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S"]
+ignore = ["S101", "S105", "S106", "S107", "B008"]  # asserts/demo secrets allowed in tests+demo mode
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+no_strict_optional = false
+warn_unused_ignores = false
+exclude = ["frontend", "ml/data", "scripts/seed.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+addopts = "-q"
+python_files = ["test_*.py"]

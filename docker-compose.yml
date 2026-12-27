@@ -1,0 +1,270 @@
+# EAIP — Enterprise AI Intelligence Platform
+# Full local stack. Demo mode by default (no LLM API keys required).
+#   docker compose up -d --build
+#   Console: http://localhost:3000  |  Gateway: http://localhost:8080/docs
+
+name: eaip
+ 
+x-build: &build
+  context: .
+  dockerfile: infra/docker/Dockerfile.service
+  args:
+    SERVICE: ${SERVICE}
+ 
+x-service-env: &service-env
+  EAIP_ENV: ${EAIP_ENV:-demo}
+  EAIP_LOG_LEVEL: ${EAIP_LOG_LEVEL:-INFO}
+  EAIP_JWT_SECRET: ${EAIP_JWT_SECRET:-demo-only-secret-change-in-production}
+  EAIP_JWT_ISSUER: ${EAIP_JWT_ISSUER:-eaip.gateway}
+  POSTGRES_DSN: postgresql://eaip:${POSTGRES_PASSWORD:-eaip_demo}@postgres:5432/eaip
+  REDIS_URL: redis://redis:6379/0
+  LLM_PROVIDER: ${LLM_PROVIDER:-demo}
+ 
+services:
+  #data
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: eaip
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-eaip_demo}
+      POSTGRES_DB: eaip
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/docker/initdb:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eaip -d eaip"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+ 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+ 
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-eaip_demo_key}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-eaip_demo_secret}
+    volumes:
+      - miniodata:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+ 
+  # services
+  llm-gateway:
+    <<: *build
+    args: { SERVICE: llm_gateway }
+    image: eaip/llm-gateway:1.0.0
+    environment:
+      <<: *service-env
+      SERVICE_LLM_GATEWAY_URL: http://llm-gateway:8081
+    ports: ["8081:8081"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8081/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  rag:
+    <<: *build
+    args: { SERVICE: rag }
+    image: eaip/rag:1.0.0
+    environment:
+      <<: *service-env
+      SERVICE_LLM_GATEWAY_URL: http://llm-gateway:8081
+      EAIP_CHUNK_SIZE_TOKENS: ${EAIP_CHUNK_SIZE_TOKENS:-380}
+      EAIP_MIN_GROUNDEDNESS: ${EAIP_MIN_GROUNDEDNESS:-0.35}
+    ports: ["8082:8082"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      llm-gateway: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8082/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  agents:
+    <<: *build
+    args: { SERVICE: agents }
+    image: eaip/agents:1.0.0
+    environment:
+      <<: *service-env
+      SERVICE_LLM_GATEWAY_URL: http://llm-gateway:8081
+      SERVICE_RAG_URL: http://rag:8082
+      SERVICE_RISK_ML_URL: http://risk-ml:8085
+      EAIP_AGENT_MAX_STEPS: ${EAIP_AGENT_MAX_STEPS:-12}
+    ports: ["8083:8083"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rag: { condition: service_started }
+      risk-ml: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8083/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  multimodal:
+    <<: *build
+    args: { SERVICE: multimodal }
+    image: eaip/multimodal:1.0.0
+    environment:
+      <<: *service-env
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-eaip_demo_key}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-eaip_demo_secret}
+      EAIP_OCR_PROVIDER: ${EAIP_OCR_PROVIDER:-demo}
+    ports: ["8084:8084"]
+    depends_on:
+      minio: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8084/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  risk-ml:
+    <<: *build
+    args: { SERVICE: risk_ml }
+    image: eaip/risk-ml:1.0.0
+    environment:
+      <<: *service-env
+      EAIP_CREDIT_MODEL_PATH: /app/ml/models/credit_pd_v1.json
+    ports: ["8085:8085"]
+    volumes:
+      - ./ml/models:/app/ml/models:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8085/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  evaluation:
+    <<: *build
+    args: { SERVICE: evaluation }
+    image: eaip/evaluation:1.0.0
+    environment:
+      <<: *service-env
+      SERVICE_LLM_GATEWAY_URL: http://llm-gateway:8081
+      SERVICE_MLOPS_URL: http://mlops:8087
+      EAIP_EVAL_DATASETS_DIR: /app/ml/eval
+    ports: ["8086:8086"]
+    volumes:
+      - ./ml/eval:/app/ml/eval:ro
+    depends_on:
+      llm-gateway: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8086/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  mlops:
+    <<: *build
+    args: { SERVICE: mlops }
+    image: eaip/mlops:1.0.0
+    environment:
+      <<: *service-env
+      EAIP_REGISTRY_APPROVALS_REQUIRED: ${EAIP_REGISTRY_APPROVALS_REQUIRED:-2}
+    ports: ["8087:8087"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8087/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  gateway:
+    <<: *build
+    args: { SERVICE: gateway }
+    image: eaip/gateway:1.0.0
+    environment:
+      <<: *service-env
+      SERVICE_LLM_GATEWAY_URL: http://llm-gateway:8081
+      SERVICE_RAG_URL: http://rag:8082
+      SERVICE_AGENTS_URL: http://agents:8083
+      SERVICE_MULTIMODAL_URL: http://multimodal:8084
+      SERVICE_RISK_ML_URL: http://risk-ml:8085
+      SERVICE_EVALUATION_URL: http://evaluation:8086
+      SERVICE_MLOPS_URL: http://mlops:8087
+      EAIP_RATE_LIMIT_PER_MIN: ${EAIP_RATE_LIMIT_PER_MIN:-120}
+    ports: ["8080:8080"]
+    depends_on:
+      llm-gateway: { condition: service_healthy }
+      rag: { condition: service_started }
+      agents: { condition: service_started }
+      multimodal: { condition: service_started }
+      risk-ml: { condition: service_started }
+      evaluation: { condition: service_started }
+      mlops: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8080/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+ 
+  # frontend
+  console:
+    build:
+      context: ./frontend/console
+      dockerfile: Dockerfile
+    image: eaip/console:1.0.0
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080}
+    ports:
+      - "3000:80"
+    depends_on:
+      gateway: { condition: service_started }
+ 
+  # monitoring
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./infra/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+ 
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_INSTALL_PLUGINS: ""
+    volumes:
+      - ./infra/monitoring/grafana:/etc/grafana/provisioning:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+ 
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  grafanadata:
+ 

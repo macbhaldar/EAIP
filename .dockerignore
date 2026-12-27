@@ -1,0 +1,21 @@
+# Root build context ignore (services are built from repo root)
+.git
+.github
+.gitlab-ci.yml
+frontend/console/node_modules
+frontend/console/dist
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv
+.env
+.env.*
+!.env.example
+ml/data
+ml/models/*.pkl
+docs
+*.md
+!README.md
+volumes
+data
