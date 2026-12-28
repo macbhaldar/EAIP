@@ -1,0 +1,50 @@
+# =============================================================================
+# Generic EAIP service image (built from repo root):
+# docker build -f infra/docker/Dockerfile.service \
+# --build-arg SERVICE=llm_gateway -t eaip/llm-gateway:1.0.0 .
+# Multi-stage, non-root, healthcheck-friendly (stdlib urllib only).
+# =============================================================================
+
+FROM python:3.12-slim AS build
+
+ARG SERVICE
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Install dependencies first for layer caching
+COPY services/${SERVICE}/requirements.txt /app/services/${SERVICE}/requirements.txt
+RUN pip install --no-cache-dir -r /app/services/${SERVICE}/requirements.txt
+
+# Shared core library (stdlib-only package)
+COPY libs/eaip_core /app/libs/eaip_core
+RUN pip install --no-cache-dir /app/libs/eaip_core
+
+# Service source
+COPY services/${SERVICE} /app/services/${SERVICE}
+
+# Model artifacts (risk-ml) and eval datasets (evaluation) where present
+COPY ml/models/ /app/ml/models/
+COPY ml/eval/ /app/ml/eval/
+
+FROM python:3.12-slim AS runtime
+
+ARG SERVICE
+ENV SERVICE=${SERVICE} \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN groupadd --system eaip && useradd --system --gid eaip eaip
+
+WORKDIR /app
+COPY --from=build /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+COPY --from=build /usr/local/bin /usr/local/bin
+COPY --from=build --chown=eaip:eaip /app /app
+
+USER eaip
+EXPOSE 8080 8081 8082 8083 8084 8085 8086 8087
+
+# Each service's api.main starts uvicorn on its configured port (SERVICE env
+# selects the module, e.g. services.llm_gateway.api.main).
+CMD ["sh", "-c", "python -m services.${SERVICE}.api.main"]
