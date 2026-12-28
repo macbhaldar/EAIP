@@ -1,0 +1,14 @@
+[project]
+name = "eaip-core"
+version = "1.0.0"
+description = "EAIP shared core library — stdlib-only, auditable primitives for the EAIP services"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = []  # intentionally zero runtime deps; web adapter lives in eaip_core.fastapi_utils
+ 
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+ 
+[tool.setuptools.packages.find]
+include = ["eaip_core*"]
