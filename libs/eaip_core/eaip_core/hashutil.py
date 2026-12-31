@@ -8,7 +8,6 @@ which is what makes the offline RAG stack reproducible.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import math
 import re
@@ -65,6 +64,3 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
         return 0.0
     return dot / (na * nb)
 
-
-def _unused_base64_guard() -> str:  # pragma: no cover
-    return base64.b64encode(b"eaip").decode()
